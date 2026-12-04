@@ -178,6 +178,9 @@ dmypy.json
 # Pyre type checker
 .pyre/
 
+# idea
+.idea/
+
 # pytype static type analyzer
 .pytype/
 
