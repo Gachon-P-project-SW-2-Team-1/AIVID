@@ -14,7 +14,6 @@ FONT = {"Windows": "Malgun Gothic", "Darwin": "Apple SD Gothic Neo"}.get(platfor
 
 BASE = {"font": FONT, "size": 48, "color": "#FFFFFF", "outline": 3, "position": "bottom", "bold": False}
 ALIGN = {"bottom": 2, "middle": 5, "top": 8}
-REF_H = 1080  # 계획의 size 값이 기준으로 삼는 화면 높이
 
 HEADER = """[Script Info]
 ScriptType: v4.00+
