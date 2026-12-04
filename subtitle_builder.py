@@ -113,7 +113,7 @@ def build_ass_files(plan, segments, sizes, out_dir):
     for n, (video, lines) in enumerate(events.items()):
         w, h = sizes.get(video) or next(iter(sizes.values()))
         path = Path(out_dir) / f"subs_{n}.ass"
-        head = HEADER.format(w=round(REF_H * w / h), h=REF_H, styles=style_lines)
+        head = HEADER.format(w=w, h=h, styles=style_lines)
         path.write_text(head + "\n".join(lines) + "\n", encoding="utf-8")
         paths[video] = str(path)
     return paths
