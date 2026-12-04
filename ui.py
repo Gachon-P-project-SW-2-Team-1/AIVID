@@ -1,6 +1,13 @@
 #streamlit>=1.66.1
+import os
+import tempfile
+from pathlib import Path
+
 import streamlit as st
-import textwrap
+
+from llm_planner import LLMConfig
+from pipeline import edit, transcribe_videos
+from stt import TranscriptionError, load_model
 
 # ==================================================
 # 1. PAGE CONFIG
@@ -26,6 +33,102 @@ if "messages" not in st.session_state:
 
 if "selected_menu" not in st.session_state:
     st.session_state.selected_menu = "프로젝트 작업실"
+
+# 편집 파이프라인용 상태
+for _key, _default in {
+    "segments": None,      # STT 대본 (영상당 한 번만 만든다)
+    "work_dir": None,      # 업로드 영상과 결과 영상을 두는 임시 폴더
+    "video_path": None,
+    "video_key": None,     # (파일명, 크기). 영상이 바뀌었는지 확인용
+    "pending": None,       # 아직 처리하지 않은 편집 요청
+    "llm": {
+        "base_url": os.environ.get("AIVID_LLM_BASE_URL", ""),
+        "model": os.environ.get("AIVID_LLM_MODEL", ""),
+        "api_key": os.environ.get("AIVID_LLM_API_KEY", ""),
+    },
+}.items():
+    st.session_state.setdefault(_key, _default)
+
+
+# ==================================================
+# 2-1. PIPELINE HELPERS
+# ==================================================
+
+@st.cache_resource(show_spinner="음성 인식 모델을 불러오는 중... (처음에는 모델을 내려받아 오래 걸릴 수 있어요)")
+def get_stt_model():
+    return load_model("small")
+
+
+def get_llm_config():
+    c = st.session_state.llm
+    try:
+        return LLMConfig(base_url=c["base_url"], model=c["model"], api_key=c["api_key"]), None
+    except ValueError as e:
+        return None, f"LLM 설정이 필요합니다. '설정' 메뉴에서 API 주소와 모델 이름을 입력하세요. ({e})"
+
+
+def save_upload(uploaded):
+    """업로드 파일을 디스크에 저장한다. 같은 파일이면 다시 저장하지 않는다."""
+    key = (uploaded.name, uploaded.size)
+    if st.session_state.video_key != key:
+        work = tempfile.mkdtemp(prefix="aivid-ui-")
+        path = os.path.join(work, "source" + Path(uploaded.name).suffix.lower())
+        with open(path, "wb") as f:
+            f.write(uploaded.getbuffer())
+        st.session_state.work_dir = work
+        st.session_state.video_path = path
+        st.session_state.video_key = key
+        st.session_state.segments = None  # 다른 영상이므로 대본을 다시 만든다
+    return st.session_state.video_path
+
+
+def queue_request(text):
+    """예시 카드나 입력창의 요청을 대기열에 넣고 화면을 다시 그린다."""
+    st.session_state.messages.append({"role": "user", "content": text})
+    st.session_state.pending = text
+    st.rerun()
+
+
+def run_request(request):
+    """편집 요청 하나를 처리해서 assistant 메시지(dict)를 돌려준다."""
+    uploaded = st.session_state.uploaded_file
+    if uploaded is None:
+        return {"role": "assistant", "content": "먼저 편집할 영상을 첨부해 주세요."}
+
+    cfg, err = get_llm_config()
+    if err:
+        return {"role": "assistant", "content": err}
+
+    videos = {"video": save_upload(uploaded)}
+
+    if st.session_state.segments is None:
+        with st.spinner("음성을 인식하는 중... (영상 길이에 따라 시간이 걸립니다)"):
+            try:
+                st.session_state.segments = transcribe_videos(videos, get_stt_model())
+            except TranscriptionError as e:
+                return {"role": "assistant", "content": f"음성 인식에 실패했습니다. {e}"}
+            except Exception as e:
+                return {"role": "assistant", "content": f"음성 인식 중 오류가 발생했습니다: {e}"}
+
+    n = sum(1 for m in st.session_state.messages if m.get("video")) + 1
+    out_path = os.path.join(st.session_state.work_dir, f"result_{n}.mp4")
+
+    bar = st.progress(0.0, text="편집 계획을 만드는 중...")
+    result = edit(
+        videos, st.session_state.segments, request, cfg, out_path,
+        on_progress=lambda p: bar.progress(p.ratio, text=p.message),
+    )
+    bar.empty()
+
+    if not result.ok:
+        return {"role": "assistant", "content": f"편집을 완료하지 못했습니다.\n\n{result.user_message}"}
+
+    r = result.render_outcome
+    notes = result.plan_outcome.notices + r.notices
+    text = f"편집을 완료했습니다. (결과 {r.duration:.1f}초, 구간 {r.chunk_count}개)"
+    if notes:
+        text += "\n\n" + "\n".join(f"- {line}" for line in notes)
+    return {"role": "assistant", "content": text, "video": r.output_path, "subtitles": r.subtitle_paths}
 
 
 # ==================================================
@@ -311,6 +414,8 @@ if selected_menu == "프로젝트 작업실":
             ):
 
                 st.session_state.uploaded_file = None
+                st.session_state.segments = None
+                st.session_state.video_key = None
                 st.rerun()
 
         st.divider()
@@ -371,15 +476,10 @@ if selected_menu == "프로젝트 작업실":
                     use_container_width=True
                 ):
 
-                    st.session_state.messages.append({
-                        "role": "user",
-                        "content": (
-                            "3초부터 15초까지 구간만 "
-                            "잘라서 추출해 줘."
-                        )
-                    })
-
-                    st.rerun()
+                    queue_request(
+                        "3초부터 15초까지 구간만 "
+                        "잘라서 추출해 줘."
+                    )
 
         # Subtitle Card
 
@@ -400,23 +500,46 @@ if selected_menu == "프로젝트 작업실":
                     use_container_width=True
                 ):
 
-                    st.session_state.messages.append({
-                        "role": "user",
-                        "content": (
-                            "영상 전체 오디오를 분석해서 "
-                            "자막을 생성해 줘."
-                        )
-                    })
-
-                    st.rerun()
+                    queue_request(
+                        "영상 전체 오디오를 분석해서 "
+                        "자막을 생성해 줘."
+                    )
 
     # Chat History
 
-    for message in st.session_state.messages:
+    for i, message in enumerate(st.session_state.messages):
 
         with st.chat_message(message["role"]):
 
             st.markdown(message["content"])
+
+            # 편집 결과 영상과 다운로드 버튼
+            result_video = message.get("video")
+
+            if result_video and os.path.isfile(result_video):
+
+                st.video(result_video)
+
+                with open(result_video, "rb") as f:
+                    st.download_button(
+                        "영상 다운로드",
+                        f.read(),
+                        file_name="edited.mp4",
+                        mime="video/mp4",
+                        key=f"dl_mp4_{i}"
+                    )
+
+                for kind, sub_path in (message.get("subtitles") or {}).items():
+
+                    if os.path.isfile(sub_path):
+
+                        with open(sub_path, "rb") as f:
+                            st.download_button(
+                                f"자막 다운로드 (.{kind})",
+                                f.read(),
+                                file_name=f"edited.{kind}",
+                                key=f"dl_{kind}_{i}"
+                            )
 
     # Chat Input + File Attachment
 
@@ -451,20 +574,21 @@ if selected_menu == "프로젝트 작업실":
                 "content": prompt
             })
 
-            # Temporary Assistant Response
+            st.session_state.pending = prompt
 
-            response = (
-                f"**요청 내용**\n\n"
-                f"{prompt}\n\n"
-                "요청을 확인했습니다. "
-                "편집 계획을 분석하고 처리할 준비가 되었습니다."
-            )
+        st.rerun()
 
-            st.session_state.messages.append({
-                "role": "assistant",
-                "content": response
-            })
+    # 대기 중인 편집 요청 처리 (STT -> LLM 계획 -> 렌더링)
 
+    if st.session_state.pending:
+
+        request = st.session_state.pending
+        st.session_state.pending = None
+
+        with st.chat_message("assistant"):
+            reply = run_request(request)
+
+        st.session_state.messages.append(reply)
         st.rerun()
 
 
@@ -550,9 +674,23 @@ elif selected_menu == "설정":
 
     st.markdown("#### AI 모델")
 
-    st.selectbox(
-        "언어 모델",
-        ["LLM API 연동 예정"]
+    llm = st.session_state.llm
+
+    llm["base_url"] = st.text_input(
+        "API 주소 (base_url)",
+        llm["base_url"],
+        placeholder="https://api.openai.com/v1"
+    )
+
+    llm["model"] = st.text_input(
+        "모델 이름",
+        llm["model"]
+    )
+
+    llm["api_key"] = st.text_input(
+        "API 키 (로컬 서버면 비워도 됩니다)",
+        llm["api_key"],
+        type="password"
     )
 
     st.markdown("#### 영상 편집")
@@ -570,6 +708,6 @@ elif selected_menu == "설정":
     st.markdown("#### 시스템")
 
     st.caption(
-        "모델 및 API 연결 설정은 "
-        "백엔드 연동 단계에서 구현합니다."
+        "API 설정은 이 브라우저 세션에만 저장됩니다. "
+        "새로고침하면 환경변수(AIVID_LLM_*)의 값으로 돌아갑니다."
     )
