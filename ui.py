@@ -684,13 +684,15 @@ elif selected_menu == "설정":
 
     llm["model"] = st.text_input(
         "모델 이름",
-        llm["model"]
+        llm["model"],
+        placeholder="사용할 모델 이름을 입력하세요"
     )
 
     llm["api_key"] = st.text_input(
         "API 키 (로컬 서버면 비워도 됩니다)",
         llm["api_key"],
-        type="password"
+        type="password",
+        placeholder="발급받은 API 키를 붙여넣으세요"
     )
 
     st.markdown("#### 영상 편집")
