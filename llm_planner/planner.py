@@ -5,6 +5,7 @@ generate_plan(cfg, request, transcript, duration) -> PlanOutcome
   - 실패(ok=False): error_kind로 원인을 구분하고 user_message를 사용자에게 그대로 보여 주면 됨
 
 동작:
+  - history를 넘기면 이전 대화에 이어서 요청함(수정 요청). 성공하면 out.history를 다음 요청에 그대로 넘기면 됨
   - 검증에 실패하면 오류 목록을 LLM에 돌려주고 다시 요청함(최대 max_attempts번)
   - 호출 실패(타임아웃, 연결 실패 등)는 예외가 아니라 PlanOutcome으로 돌려줌
     (잘못된 인자는 ValueError)
@@ -25,6 +26,7 @@ from .llm import (
 from .prompts import (
     BASELINE_PROMPT,
     BASELINE_VERSION,
+    build_followup_message,
     build_retry_message,
     build_user_message,
 )
@@ -51,6 +53,7 @@ class PlanOutcome:
     summary: Optional[dict] = None                # 성공 시 요약
     notices: list[str] = field(default_factory=list)  # 성공 시 사용자 안내
     prompt_version: str = BASELINE_VERSION
+    history: list[dict] = field(default_factory=list)  # 성공 시 다음 요청에 넘길 대화(시스템 프롬프트 제외)
 
 
 def summarize_plan(plan: dict, transcript: Union[list[dict], TranscriptIndex], duration: Union[float, dict]) -> dict:
@@ -81,17 +84,21 @@ def generate_plan(
     system_prompt: str = BASELINE_PROMPT,
     prompt_version: str = BASELINE_VERSION,
     client: Any = None,
+    history: Optional[list[dict]] = None,
 ) -> PlanOutcome:
-    """검증을 통과한 계획만 ok=True로 리턴"""
+    """검증을 통과한 계획만 ok=True로 리턴
+      history: 이전 성공 결과의 out.history. 있으면 대본은 다시 보내지 않고 요청만 이어서 보냄(수정 요청)
+        영상이나 대본이 바뀌면 넘기지 말 것
+    """
     if max_attempts < 1:
         raise ValueError("max_attempts는 1 이상이어야 합니다.")
     if not isinstance(request, str) or not request.strip():
         raise ValueError("편집 요청(request)이 비어 있습니다.")
+    prior = _check_history(history)
     idx = TranscriptIndex(transcript)
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": build_user_message(request, transcript, duration)},
-    ]
+    message = build_followup_message(request) if prior else build_user_message(request, transcript, duration)
+    turn = prior + [{"role": "user", "content": message}]
+    messages = [{"role": "system", "content": system_prompt}, *turn]
     out = PlanOutcome(ok=False, prompt_version=prompt_version)
 
     for _ in range(max_attempts):
@@ -108,6 +115,7 @@ def generate_plan(
             out.first_response_valid = result.ok
         if result.ok and result.plan is not None:
             out.ok, out.plan = True, result.plan
+            out.history = turn + [{"role": "assistant", "content": raw}]
             out.summary = summarize_plan(result.plan, idx, duration)
             out.notices = _notices(result, out.summary)
             return out
@@ -121,6 +129,21 @@ def generate_plan(
         f"(마지막 오류: {out.attempts[-1].result.errors[0]})"
     )
     return out
+
+
+def _check_history(history: Optional[list[dict]]) -> list[dict]:
+    """history 형식을 검사하고 복사본을 돌려줌. None이나 빈 목록이면 빈 리스트"""
+    if not history:
+        return []
+    ok = (
+        isinstance(history, list)
+        and len(history) % 2 == 0
+        and all(isinstance(m, dict) and isinstance(m.get("content"), str) for m in history)
+        and [m.get("role") for m in history] == ["user", "assistant"] * (len(history) // 2)
+    )
+    if not ok:
+        raise ValueError("history는 user, assistant가 번갈아 나오는 대화 목록이어야 합니다. (out.history를 그대로 넘기세요)")
+    return [dict(m) for m in history]
 
 
 def _notices(result: ValidationResult, summary: dict) -> list[str]:

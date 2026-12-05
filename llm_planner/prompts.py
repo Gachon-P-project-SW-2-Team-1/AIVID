@@ -54,6 +54,15 @@ def build_user_message(request: str, transcript: list[dict], duration: Union[flo
     )
 
 
+def build_followup_message(request: str) -> str:
+    """대화가 이어질 때 보내는 user 메시지. 대본과 영상 길이는 첫 메시지에 이미 있으므로 요청만 보냄."""
+    return (
+        "직전 계획에 아래 요청을 반영해서 수정한 전체 계획을 JSON 하나만 출력할 것. "
+        "요청과 상관없는 부분은 직전 계획 그대로 둔다.\n\n"
+        f"사용자 요청:\n{request}"
+    )
+
+
 def build_retry_message(errors: Iterable[object]) -> str:
     """검증에 실패한 응답 다음에 보내는 재요청 메시지. errors는 validator.Issue 목록."""
     lines = ["이전 응답의 검증에 실패함. 아래 문제를 고친 JSON을 다시 출력할 것."]
