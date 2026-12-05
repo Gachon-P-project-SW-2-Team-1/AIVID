@@ -1,8 +1,4 @@
 #streamlit>=1.66.1
-import os
-import tempfile
-from pathlib import Path
-
 import streamlit as st
 
 import base64
@@ -1149,7 +1145,7 @@ if selected_menu == "프로젝트 작업실":
 
     # Chat History
 
-    for i, message in enumerate(st.session_state.messages):
+    for message in st.session_state.messages:
 
         with st.chat_message(message["role"]):
 
@@ -1189,15 +1185,6 @@ if selected_menu == "프로젝트 작업실":
             # 임시 응답 대신 STT -> 계획 생성을 실행
             process_request(prompt)
 
-    if st.session_state.pending:
-
-        request = st.session_state.pending
-        st.session_state.pending = None
-
-        with st.chat_message("assistant"):
-            reply = run_request(request)
-
-        st.session_state.messages.append(reply)
         st.rerun()
 
 
