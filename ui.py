@@ -814,6 +814,16 @@ div[data-testid="stVerticalBlockBorderWrapper"] {
     color: #888888;
 }
 
+/* 입력창 위 안내 문구 */
+[data-testid="stBottomBlockContainer"]::before {
+    content: "결과는 AI 모델에 의존적이며 실수할 수 있습니다. 편집 계획과 결과 영상을 꼭 확인해 주세요.";
+    display: block;
+    text-align: center;
+    font-size: 13px;
+    color: #A0A0A0;
+    padding-bottom: 8px;
+}
+
 /* File Uploader */
 [data-testid="stFileUploader"] {
     background-color: #292929;

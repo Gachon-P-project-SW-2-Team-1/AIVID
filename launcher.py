@@ -23,7 +23,6 @@ import subprocess
 import sys
 import time
 import urllib.request
-import venv
 import webbrowser
 from pathlib import Path
 
@@ -44,16 +43,111 @@ def venv_python():
     return VENV / sub
 
 
+# faster-whisper가 쓰는 onnxruntime이 아직 파이썬 3.15 이상용 설치 파일을 내지 않아서 범위를 제한함
+PY_MIN = (3, 11)
+PY_MAX = (3, 14)
+
+
+def version_ok(version):
+    return PY_MIN <= tuple(version[:2]) <= PY_MAX
+
+
+def python_version(python):
+    """실행 파일의 파이썬 버전을 (주, 부)로 돌려줌. 알 수 없으면 None"""
+    out = _run([str(python), "-c", "import sys; print('%d.%d' % sys.version_info[:2])"]).strip()
+    try:
+        major, minor = out.splitlines()[-1].split(".")
+        return int(major), int(minor)
+    except (ValueError, IndexError):
+        return None
+
+
+def find_supported_python():
+    """3.11 ~ 3.14 파이썬 경로를 찾음. 지금 쓰는 파이썬이 맞으면 그것을 씀. 없으면 None"""
+    if version_ok(sys.version_info):
+        return Path(sys.executable)
+    for minor in range(PY_MAX[1], PY_MIN[1] - 1, -1):
+        names = [f"python3.{minor}"]
+        found = [shutil.which(n) for n in names]
+        found += [f"/opt/homebrew/bin/python3.{minor}", f"/usr/local/bin/python3.{minor}"]
+        if os.name == "nt":
+            local = os.environ.get("LOCALAPPDATA", "")
+            if local:
+                found.append(str(Path(local) / "Programs" / "Python" / f"Python3{minor}" / "python.exe"))
+        for c in found:
+            if c and Path(c).is_file() and python_version(c) == (3, minor):
+                return Path(c)
+        if os.name == "nt" and shutil.which("py"):
+            exe = _run(["py", f"-3.{minor}", "-c", "import sys; print(sys.executable)"]).strip().splitlines()
+            if exe and Path(exe[-1]).is_file() and python_version(exe[-1]) == (3, minor):
+                return Path(exe[-1])
+    return None
+
+
+PY_INSTALL = "3.13"  # 자동 설치할 버전
+
+
+def try_install_python():
+    """3.11 ~ 3.14 파이썬 설치를 시도함. 되면 경로를, 안 되면 None을 돌려줌"""
+    say(f"파이썬 {PY_MIN[0]}.{PY_MIN[1]} ~ {PY_MAX[0]}.{PY_MAX[1]} 버전을 찾지 못했습니다. (현재 {sys.version.split()[0]})")
+    say("음성 인식(faster-whisper)이 쓰는 onnxruntime이 아직 더 새로운 파이썬을 지원하지 않아서 맞는 버전을 설치합니다.")
+    if sys.platform == "darwin":
+        brew = find_brew()
+        if brew is None:
+            say("Homebrew가 없어서 파이썬을 자동으로 설치할 수 없습니다.")
+            say("1) 터미널에 아래 명령어를 붙여넣어 Homebrew를 설치하세요. (관리자 암호가 필요합니다.)")
+            say(f"   {HOMEBREW_INSTALL}")
+            say("2) 설치가 끝나면 이 실행 파일(AIVID.command)을 다시 실행하세요.")
+            return None
+        say(f"파이썬을 Homebrew로 설치합니다: brew install python@{PY_INSTALL}")
+        say("처음에는 몇 분 걸릴 수 있습니다. 취소하려면 Ctrl+C를 누르세요.")
+        if subprocess.run([brew, "install", f"python@{PY_INSTALL}"]).returncode != 0:
+            say(f"brew로 설치하지 못했습니다. 터미널에서 직접 실행해 오류를 확인해 주세요: brew install python@{PY_INSTALL}")
+            return None
+    elif os.name == "nt":
+        winget = shutil.which("winget")
+        if winget is None:
+            say("winget을 찾지 못해서 파이썬을 자동으로 설치할 수 없습니다.")
+            say("1) Microsoft Store에서 '앱 설치 관리자(App Installer)'를 설치하거나 업데이트해 winget을 쓸 수 있게 하세요.")
+            say("2) 명령 프롬프트에서 아래 명령어를 실행하세요.")
+            say(f"   winget install --id Python.Python.{PY_INSTALL} -e")
+            say("3) 설치가 끝나면 이 실행 파일(AIVID.bat)을 다시 실행하세요.")
+            return None
+        say(f"파이썬을 winget으로 설치합니다: winget install Python.Python.{PY_INSTALL}")
+        say("처음에는 몇 분 걸릴 수 있습니다. 취소하려면 Ctrl+C를 누르세요.")
+        cmd = [winget, "install", "--id", f"Python.Python.{PY_INSTALL}", "-e",
+               "--accept-source-agreements", "--accept-package-agreements"]
+        if subprocess.run(cmd).returncode != 0:
+            say("winget으로 설치하지 못했습니다. 명령 프롬프트에서 직접 실행해 오류를 확인해 보세요:")
+            say(f"   winget install --id Python.Python.{PY_INSTALL} -e")
+            return None
+    else:
+        say(f"패키지 관리자로 파이썬 {PY_INSTALL}을 설치해 주세요. (예: sudo apt install python{PY_INSTALL})")
+        return None
+
+    found = find_supported_python()
+    if found is None:
+        say("설치는 끝났지만 파이썬을 아직 찾지 못했습니다. 이 창을 닫고 실행 파일을 다시 실행해 보세요.")
+    return found
+
+
 def ensure_env():
     """가상환경과 패키지를 준비함. 준비된 파이썬 경로를 돌려줌"""
-    if sys.version_info < (3, 9):
-        say(f"파이썬 3.9 이상이 필요합니다. (현재 {sys.version.split()[0]})")
-        sys.exit(1)
-
     python = venv_python()
+    if python.exists():
+        version = python_version(python)
+        if version is None or not version_ok(version):
+            say("가상환경의 파이썬 버전이 맞지 않아 다시 만듭니다.")
+            shutil.rmtree(VENV, ignore_errors=True)
+
     if not python.exists():
-        say("처음 실행이라 가상환경을 만드는 중입니다. (.venv)")
-        venv.EnvBuilder(with_pip=True).create(VENV)
+        base = find_supported_python() or try_install_python()
+        if base is None:
+            sys.exit(1)
+        say(f"처음 실행이라 가상환경을 만드는 중입니다. (.venv, 파이썬 {python_version(base)[0]}.{python_version(base)[1]})")
+        if subprocess.run([str(base), "-m", "venv", str(VENV)]).returncode != 0:
+            say("가상환경을 만들지 못했습니다. 위 오류를 확인해 주세요.")
+            sys.exit(1)
 
     req = ROOT / "requirements.txt"
     digest = hashlib.sha256(req.read_bytes()).hexdigest()
