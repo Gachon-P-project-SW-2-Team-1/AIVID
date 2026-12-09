@@ -26,10 +26,23 @@ from .llm import (
 from .prompts import (
     BASELINE_PROMPT,
     BASELINE_VERSION,
+    V2_PROMPT,
+    V2_VERSION,
+    V3_PROMPT,
+    V3_VERSION,
+    V4_PROMPT,
+    V4_VERSION,
+    V5_PROMPT,
+    V5_VERSION,
     build_followup_message,
     build_retry_message,
     build_user_message,
 )
+
+# 여기서 프롬프트 선택
+PROMPT_VERSION = V5_VERSION
+SYSTEM_PROMPT = V5_PROMPT
+
 from .transcript import TranscriptIndex
 from .validator import ValidationResult, validate_plan
 
@@ -52,7 +65,7 @@ class PlanOutcome:
     user_message: str = ""                        # 실패 시 사용자에게 보여 줄 안내
     summary: Optional[dict] = None                # 성공 시 요약
     notices: list[str] = field(default_factory=list)  # 성공 시 사용자 안내
-    prompt_version: str = BASELINE_VERSION
+    prompt_version: str = PROMPT_VERSION
     history: list[dict] = field(default_factory=list)  # 성공 시 다음 요청에 넘길 대화(시스템 프롬프트 제외)
 
 
@@ -81,8 +94,8 @@ def generate_plan(
     duration: Union[float, dict],
     *,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
-    system_prompt: str = BASELINE_PROMPT,
-    prompt_version: str = BASELINE_VERSION,
+    system_prompt: str = SYSTEM_PROMPT,
+    prompt_version: str = PROMPT_VERSION,
     client: Any = None,
     history: Optional[list[dict]] = None,
 ) -> PlanOutcome:
