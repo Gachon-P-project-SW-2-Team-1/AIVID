@@ -991,7 +991,7 @@ with st.sidebar:
             color:#777;
             letter-spacing:0.5px;
         ">
-            AIVID STUDIO · VER 0.1
+            AIVID STUDIO · VER 1.0
         </div>
         """,
         unsafe_allow_html=True
